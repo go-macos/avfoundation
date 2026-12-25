@@ -104,6 +104,13 @@ BGRA `Frame` this package does. Its `cmd/vtprobe` decodes a 1 h 32 MKV end to
 end, and its first ten frames of a control MP4 are byte-for-byte what `avprobe`
 produces here.
 
+## Autorelease pools
+
+A Go thread has no autorelease pool, so every entry point of this package runs
+its Objective-C work inside one. Up to v0.13.0 only opening did: decoding and
+closing retained about 360 allocations per opened file, for the life of the
+process. A program that opens files repeatedly should use v0.13.1 or later.
+
 ## Player notes
 
 **`TryFrame`, not `NextFrame`.** `AVPlayerItemVideoOutput` answers about a

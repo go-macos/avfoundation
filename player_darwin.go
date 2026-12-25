@@ -187,7 +187,10 @@ func newDarwinPlayer(path string, opt Options) (playerBackend, Info, error) {
 	}
 	// The item knows the duration more precisely than the asset did before it
 	// loaded; prefer it when it says anything at all.
-	if d := objc.Send[cmTime](p.item, objc.Sel("duration")).duration(); d > 0 {
+	drain := pool()
+	d := objc.Send[cmTime](p.item, objc.Sel("duration")).duration()
+	drain()
+	if d > 0 {
 		info.Duration = d
 	}
 	return p, info, nil
@@ -197,7 +200,9 @@ func newDarwinPlayer(path string, opt Options) (playerBackend, Info, error) {
 func (p *darwinPlayer) waitReady(path string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {
+		drain := pool()
 		st := objc.Send[int64](p.item, objc.Sel("status"))
+		drain()
 		switch st {
 		case itemStatusReadyToPlay:
 			return nil
@@ -224,6 +229,7 @@ func (p *darwinPlayer) waitReady(path string, timeout time.Duration) error {
 
 // itemError reports whatever AVFoundation said about a failed item.
 func (p *darwinPlayer) itemError() string {
+	defer pool()()
 	err := objc.Send[objc.ID](p.item, objc.Sel("error"))
 	if err == 0 {
 		return ""
@@ -231,20 +237,30 @@ func (p *darwinPlayer) itemError() string {
 	return objc.GoString(objc.Send[objc.ID](err, objc.Sel("localizedDescription")))
 }
 
-func (p *darwinPlayer) play()  { p.player.Send(objc.Sel("play")) }
-func (p *darwinPlayer) pause() { p.player.Send(objc.Sel("pause")) }
+func (p *darwinPlayer) play() {
+	defer pool()()
+	p.player.Send(objc.Sel("play"))
+}
+
+func (p *darwinPlayer) pause() {
+	defer pool()()
+	p.player.Send(objc.Sel("pause"))
+}
 
 // setRate goes through -[AVPlayer setRate:], which takes a C float. Setting a
 // non-zero rate starts playback; setting 0 pauses.
 func (p *darwinPlayer) setRate(rate float64) {
+	defer pool()()
 	p.player.Send(objc.Sel("setRate:"), float32(rate))
 }
 
 func (p *darwinPlayer) setVolume(v float64) {
+	defer pool()()
 	p.player.Send(objc.Sel("setVolume:"), float32(v))
 }
 
 func (p *darwinPlayer) currentTime() time.Duration {
+	defer pool()()
 	return objc.Send[cmTime](p.player, objc.Sel("currentTime")).duration()
 }
 
@@ -252,6 +268,7 @@ func (p *darwinPlayer) currentTime() time.Duration {
 // nearest sync sample -- measured landing at 58.333s for a request of 60s --
 // which is not what someone dragging a scrubber means.
 func (p *darwinPlayer) seek(at time.Duration) error {
+	defer pool()()
 	p.player.Send(objc.Sel("seekToTime:toleranceBefore:toleranceAfter:"),
 		cmTimeNS(at), cmTimeZero, cmTimeZero)
 	return nil
@@ -260,6 +277,7 @@ func (p *darwinPlayer) seek(at time.Duration) error {
 // tryFrame asks the video output for the picture belonging to the player's
 // current time, and reports (nil, nil) when there is no new one.
 func (p *darwinPlayer) tryFrame(format PixelFormat) (*Frame, error) {
+	defer pool()()
 	now := objc.Send[cmTime](p.player, objc.Sel("currentTime"))
 	if !objc.Send[bool](p.output, objc.Sel("hasNewPixelBufferForItemTime:"), now) {
 		return nil, nil
@@ -299,6 +317,7 @@ func (p *darwinPlayer) tryFrame(format PixelFormat) (*Frame, error) {
 	// Unlike the reader's, this buffer is owned outright -- copyPixelBuffer...
 	// returns it retained -- so it is unlocked and released together.
 	f.release = func() {
+		defer pool()()
 		cvPixelBufferUnlockBaseAddress(pb, cvReadOnly)
 		cfRelease(pb)
 	}
@@ -309,6 +328,9 @@ func (p *darwinPlayer) tryFrame(format PixelFormat) (*Frame, error) {
 // kind: a run loop can only be run by the thread that owns it, which is why the
 // player has to live on the main thread (see the [Player] documentation).
 func (p *darwinPlayer) pump(d time.Duration) {
+	// The outer pool covers the single turn below; the long path drains one of
+	// its own per slice, so it does not grow for as long as the caller pumps.
+	defer pool()()
 	if d <= 0 {
 		cfRunLoopRunInMode(runLoopMode, 0, true)
 		return
@@ -322,7 +344,10 @@ func (p *darwinPlayer) pump(d time.Duration) {
 		// In slices, so a caller pumping for a long time still returns near its
 		// deadline rather than at the mercy of one long blocking call.
 		slice := min(remaining, 10*time.Millisecond)
-		if cfRunLoopRunInMode(runLoopMode, slice.Seconds(), false) == runLoopFinished {
+		drain := pool()
+		ran := cfRunLoopRunInMode(runLoopMode, slice.Seconds(), false)
+		drain()
+		if ran == runLoopFinished {
 			// Nothing was scheduled, so the call returned at once. Wait out the
 			// slice rather than spinning on it.
 			time.Sleep(slice)
@@ -334,6 +359,7 @@ func (p *darwinPlayer) close() error {
 	if p == nil || p.player == 0 {
 		return nil
 	}
+	defer pool()()
 	// Pause first: releasing a playing AVPlayer leaves its audio running until
 	// the object is actually collected.
 	p.player.Send(objc.Sel("pause"))
