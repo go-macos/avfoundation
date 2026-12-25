@@ -319,7 +319,9 @@ func (c *capture) close() error {
 		liveMu.Lock()
 		delete(live, c.target)
 		liveMu.Unlock()
+		drain := pool()
 		c.target.Send(objc.Sel("release"))
+		drain()
 		c.target = 0
 	}
 	if c.queue != 0 {
@@ -350,6 +352,7 @@ func hasCameraUsageDescription() bool {
 
 // cameraAuthorization is what this Mac has already decided.
 func cameraAuthorization() CameraAccess {
+	defer pool()()
 	return CameraAccess(objc.Send[int64](
 		objc.ClassID("AVCaptureDevice"),
 		objc.Sel("authorizationStatusForMediaType:"), objc.NSString("vide")))

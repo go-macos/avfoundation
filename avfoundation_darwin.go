@@ -244,6 +244,7 @@ func darwinNextFrame(h handle, format PixelFormat) (*Frame, error) {
 	if !ok || dr == nil {
 		return nil, ErrClosed
 	}
+	defer pool()()
 	sbuf := objc.Send[uintptr](dr.output, objc.Sel("copyNextSampleBuffer"))
 	if sbuf == 0 {
 		// No buffer means either a clean end or a failure, and the two must not
@@ -289,6 +290,7 @@ func darwinNextFrame(h handle, format PixelFormat) (*Frame, error) {
 	// The pixel buffer belongs to the sample buffer, so the sample buffer must
 	// outlive every read of Pix. Both are given up together, here.
 	f.release = func() {
+		defer pool()()
 		cvPixelBufferUnlockBaseAddress(pb, cvReadOnly)
 		cfRelease(sbuf)
 	}
@@ -300,6 +302,7 @@ func darwinClose(h handle) error {
 	if !ok || dr == nil {
 		return nil
 	}
+	defer pool()()
 	dr.reader.Send(objc.Sel("cancelReading"))
 	dr.output.Send(objc.Sel("release"))
 	dr.reader.Send(objc.Sel("release"))
