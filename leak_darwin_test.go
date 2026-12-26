@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -169,16 +170,24 @@ func TestOpenReadCloseDoesNotAccumulate(t *testing.T) {
 	}
 
 	cycle(50) // one-time framework caches
-	before := liveBlocks(t)
-	const n = 200
-	cycle(n)
-	after := liveBlocks(t)
 
-	per := float64(after-before) / n
-	t.Logf("live malloc blocks: %d -> %d, %.1f per open/read/close", before, after, per)
-	// One leaked asset graph is hundreds of blocks; the allowance is for caches
-	// that are still filling.
+	// A leak grows in every window; a cache that is still filling does not. The
+	// verdict is therefore the smallest rate of several windows: one window
+	// measured 25.6 on a virtualised CI Mac from code that measures under 3
+	// elsewhere.
+	const windows, n = 3, 100
+	per := math.Inf(1)
+	before := liveBlocks(t)
+	for w := 0; w < windows; w++ {
+		cycle(n)
+		after := liveBlocks(t)
+		rate := float64(after-before) / n
+		t.Logf("window %d: live malloc blocks %d -> %d, %.1f per open/read/close", w, before, after, rate)
+		per = min(per, rate)
+		before = after
+	}
+	// One leaked asset graph is hundreds of blocks.
 	if per > 20 {
-		t.Errorf("%.1f malloc blocks retained per open/read/close, want at most 20", per)
+		t.Errorf("at least %.1f malloc blocks retained per open/read/close in every window, want at most 20", per)
 	}
 }
